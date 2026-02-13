@@ -15,7 +15,7 @@ const dynaPuff = DynaPuff({
 export const metadata: Metadata = {
   title: "Fridgeditions | Children's Art the World Can Enjoy",
   description: "Immortalize your child's artwork on-chain with Fridgeditions",
-    generator: 'v0.dev'
+    generator: 'v0.app'
 }
 
 export default function RootLayout({
@@ -37,6 +37,3 @@ export default function RootLayout({
   )
 }
 
-
-
-import './globals.css'

@@ -2,8 +2,9 @@
 
 import type React from "react"
 
-import { useState, useRef } from "react"
+import { useState, useRef, useEffect } from "react"
 import Image from "next/image"
+import { useRouter } from "next/navigation"
 import { SiteHeader } from "@/components/site-header"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -14,15 +15,40 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { MetallicFridgeSvg } from "@/components/metallic-fridge-svg"
+import { useToast } from "@/hooks/use-toast"
+import { useWallet } from "@/hooks/use-wallet"
+import { createArtwork } from "@/lib/contract-service"
+import { Loader2 } from "lucide-react"
 
 export default function MintPage() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [previewMode, setPreviewMode] = useState(false)
   const [mintOption, setMintOption] = useState("base")
   const [priceOption, setPriceOption] = useState("free")
   const [customPrice, setCustomPrice] = useState("")
   const [isDragging, setIsDragging] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [title, setTitle] = useState("")
+  const [artistName, setArtistName] = useState("")
+  const [artistAge, setArtistAge] = useState("")
+  const [description, setDescription] = useState("")
+  const [editionQuantity, setEditionQuantity] = useState("one")
+  const [customQuantity, setCustomQuantity] = useState("1")
+  const [hasConsent, setHasConsent] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const { toast } = useToast()
+  const router = useRouter()
+  const { address, connect, isConnecting, signer, switchToBase, isBase } = useWallet()
+
+  // Connect wallet on page load
+  useEffect(() => {
+    const autoConnect = async () => {
+      await connect()
+    }
+
+    autoConnect()
+  }, [connect])
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -34,6 +60,7 @@ export default function MintPage() {
   const processFile = (file: File) => {
     const imageUrl = URL.createObjectURL(file)
     setSelectedImage(imageUrl)
+    setSelectedFile(file)
   }
 
   const handleButtonClick = () => {
@@ -45,6 +72,14 @@ export default function MintPage() {
     // Only allow numbers and decimal point
     if (/^\d*\.?\d*$/.test(value)) {
       setCustomPrice(value)
+    }
+  }
+
+  const handleCustomQuantityChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value
+    // Only allow numbers
+    if (/^\d+$/.test(value)) {
+      setCustomQuantity(value)
     }
   }
 
@@ -79,6 +114,165 @@ export default function MintPage() {
       if (file.type.startsWith("image/")) {
         processFile(file)
       }
+    }
+  }
+
+  // Get the price in ETH
+  const getPrice = (): string => {
+    switch (priceOption) {
+      case "free":
+        return "0"
+      case "fifty-cents":
+        return "0.0002" // Approximate ETH value of $0.50
+      case "one-dollar":
+        return "0.0004" // Approximate ETH value of $1.00
+      case "five-dollars":
+        return "0.002" // Approximate ETH value of $5.00
+      case "custom":
+        // Convert USD to approximate ETH (simplified)
+        const usdValue = Number.parseFloat(customPrice) || 0
+        return (usdValue * 0.0004).toString()
+      default:
+        return "0"
+    }
+  }
+
+  // Get the edition quantity
+  const getQuantity = (): number => {
+    switch (editionQuantity) {
+      case "one":
+        return 1
+      case "three":
+        return 3
+      case "five":
+        return 5
+      case "ten":
+        return 10
+      case "custom-quantity":
+        return Number.parseInt(customQuantity, 10) || 1
+      default:
+        return 1
+    }
+  }
+
+  // Handle form submission
+  const handleSubmit = async () => {
+    // Validate form
+    if (!selectedFile) {
+      toast({
+        title: "Missing Image",
+        description: "Please upload an artwork image",
+        variant: "destructive",
+      })
+      return
+    }
+
+    if (!title) {
+      toast({
+        title: "Missing Title",
+        description: "Please provide a title for your artwork",
+        variant: "destructive",
+      })
+      return
+    }
+
+    if (!artistName) {
+      toast({
+        title: "Missing Artist Name",
+        description: "Please provide the artist's name",
+        variant: "destructive",
+      })
+      return
+    }
+
+    if (!hasConsent) {
+      toast({
+        title: "Consent Required",
+        description: "Please confirm you have parental consent",
+        variant: "destructive",
+      })
+      return
+    }
+
+    // Connect wallet if not connected
+    if (!address) {
+      try {
+        await connect()
+      } catch (error) {
+        toast({
+          title: "Wallet Connection Failed",
+          description: "Please connect your wallet to continue",
+          variant: "destructive",
+        })
+        return
+      }
+    }
+
+    // Switch to Base network if not on it
+    if (!isBase) {
+      const switched = await switchToBase()
+      if (!switched) {
+        toast({
+          title: "Network Switch Failed",
+          description: "Please switch to the Base network to continue",
+          variant: "destructive",
+        })
+        return
+      }
+    }
+
+    setIsSubmitting(true)
+
+    try {
+      // 1. Upload to IPFS and Arweave
+      const formData = new FormData()
+      formData.append("file", selectedFile)
+      formData.append("title", title)
+      formData.append("artist", artistName)
+      formData.append("description", description)
+      if (artistAge) {
+        formData.append("age", artistAge)
+      }
+
+      const uploadResponse = await fetch("/api/upload", {
+        method: "POST",
+        body: formData,
+      })
+
+      if (!uploadResponse.ok) {
+        const error = await uploadResponse.json()
+        throw new Error(error.error || "Upload failed")
+      }
+
+      const { metadataUri } = await uploadResponse.json()
+
+      // 2. Create artwork on the blockchain
+      if (!signer) {
+        throw new Error("Wallet not connected")
+      }
+
+      const price = getPrice()
+      const maxSupply = getQuantity()
+
+      const receipt = await createArtwork(signer, address!, maxSupply, price, metadataUri)
+
+      // 3. Show success message
+      toast({
+        title: "Artwork Created Successfully!",
+        description: `Your artwork "${title}" has been added to the Fridgeditions gallery`,
+      })
+
+      // 4. Redirect to home page
+      router.push("/")
+    } catch (error: any) {
+      console.error("Error creating artwork:", error)
+      toast({
+        title: "Error Creating Artwork",
+        description: error.message || "Something went wrong",
+        variant: "destructive",
+      })
+    } finally {
+      setIsSubmitting(false)
     }
   }
 
@@ -155,22 +349,46 @@ export default function MintPage() {
 
                   <div className="space-y-1.5">
                     <Label htmlFor="title">Artwork Title</Label>
-                    <Input id="title" placeholder="My Awesome Drawing" />
+                    <Input
+                      id="title"
+                      placeholder="My Awesome Drawing"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                    />
                   </div>
 
                   <div className="space-y-1.5">
                     <Label htmlFor="artist">Artist Name</Label>
-                    <Input id="artist" placeholder="Emma" />
+                    <Input
+                      id="artist"
+                      placeholder="Emma"
+                      value={artistName}
+                      onChange={(e) => setArtistName(e.target.value)}
+                    />
                   </div>
 
                   <div className="space-y-1.5">
                     <Label htmlFor="age">Artist Age (Optional)</Label>
-                    <Input id="age" type="number" min="1" max="18" placeholder="7" />
+                    <Input
+                      id="age"
+                      type="number"
+                      min="1"
+                      max="18"
+                      placeholder="7"
+                      value={artistAge}
+                      onChange={(e) => setArtistAge(e.target.value)}
+                    />
                   </div>
 
                   <div className="space-y-1.5">
                     <Label htmlFor="description">Description</Label>
-                    <Textarea id="description" placeholder="Tell us about this masterpiece..." rows={3} />
+                    <Textarea
+                      id="description"
+                      placeholder="Tell us about this masterpiece..."
+                      rows={3}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                    />
                   </div>
 
                   {/* Pricing Options */}
@@ -247,7 +465,7 @@ export default function MintPage() {
                   {/* Quantity Options */}
                   <div className="space-y-3 pt-4 border-t">
                     <Label>Edition Quantity</Label>
-                    <RadioGroup defaultValue="one" className="space-y-3">
+                    <RadioGroup value={editionQuantity} onValueChange={setEditionQuantity} className="space-y-3">
                       <div className="flex items-start space-x-3 p-3 border rounded-lg">
                         <RadioGroupItem value="one" id="one" className="mt-1" />
                         <div className="flex-1">
@@ -300,9 +518,11 @@ export default function MintPage() {
                               type="number"
                               min="1"
                               max="100"
+                              value={customQuantity}
+                              onChange={handleCustomQuantityChange}
                               placeholder="1"
                               className="w-20 h-8"
-                              onClick={() => document.getElementById("custom-quantity")?.click()}
+                              onClick={() => setEditionQuantity("custom-quantity")}
                             />
                           </div>
                           <p className="text-sm text-muted-foreground">Set your own quantity</p>
@@ -312,7 +532,11 @@ export default function MintPage() {
                   </div>
 
                   <div className="flex items-start space-x-2 pt-2">
-                    <Checkbox id="consent" />
+                    <Checkbox
+                      id="consent"
+                      checked={hasConsent}
+                      onCheckedChange={(checked) => setHasConsent(checked as boolean)}
+                    />
                     <div className="grid gap-1.5 leading-none">
                       <Label htmlFor="consent" className="text-sm font-medium leading-none">
                         Parental Consent
@@ -327,7 +551,16 @@ export default function MintPage() {
                   <Button variant="outline" onClick={() => setPreviewMode(true)}>
                     Preview
                   </Button>
-                  <Button>Submit</Button>
+                  <Button onClick={handleSubmit} disabled={isSubmitting}>
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Submitting...
+                      </>
+                    ) : (
+                      "Submit"
+                    )}
+                  </Button>
                 </CardFooter>
               </Card>
             </TabsContent>
@@ -358,13 +591,57 @@ export default function MintPage() {
                         <p className="text-muted-foreground z-10">Upload an image to see preview</p>
                       </div>
                     )}
+
+                    {selectedImage && (
+                      <div className="mt-6 text-center">
+                        <h3 className="text-xl font-bold">{title || "Untitled Artwork"}</h3>
+                        <p className="text-muted-foreground">by {artistName || "Anonymous Artist"}</p>
+                        {artistAge && <p className="text-sm text-muted-foreground">Age: {artistAge}</p>}
+                        {description && <p className="mt-4 text-sm">{description}</p>}
+                        <div className="mt-4 flex justify-center gap-4">
+                          <div className="text-sm">
+                            <span className="font-medium">Price:</span>{" "}
+                            {priceOption === "free"
+                              ? "Free"
+                              : priceOption === "fifty-cents"
+                                ? "$0.50"
+                                : priceOption === "one-dollar"
+                                  ? "$1.00"
+                                  : priceOption === "five-dollars"
+                                    ? "$5.00"
+                                    : `$${customPrice}`}
+                          </div>
+                          <div className="text-sm">
+                            <span className="font-medium">Editions:</span>{" "}
+                            {editionQuantity === "one"
+                              ? "1"
+                              : editionQuantity === "three"
+                                ? "3"
+                                : editionQuantity === "five"
+                                  ? "5"
+                                  : editionQuantity === "ten"
+                                    ? "10"
+                                    : customQuantity}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </CardContent>
                 <CardFooter className="flex justify-between">
                   <Button variant="outline" onClick={() => setPreviewMode(false)}>
                     Back to Edit
                   </Button>
-                  <Button>Submit</Button>
+                  <Button onClick={handleSubmit} disabled={isSubmitting}>
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Submitting...
+                      </>
+                    ) : (
+                      "Submit"
+                    )}
+                  </Button>
                 </CardFooter>
               </Card>
             </TabsContent>
